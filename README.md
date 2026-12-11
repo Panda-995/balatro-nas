@@ -32,7 +32,7 @@ docker compose ps
 
 默认分支收到部署相关文件的更新后，GitHub Actions 会构建 `linux/amd64` 和 `linux/arm64` 镜像，并用仓库的 `GITHUB_TOKEN` 推送到 `ghcr.io/<账号>/<仓库>`。也可以在默认分支手动运行 **Publish NAS image**。镜像包含静态服务和存档同步代码，游戏网页资源在部署时通过只读目录挂载。
 
-GHCR 包的可见性需要单独设置。要支持 NAS 匿名拉取，首次发布后在 GitHub Packages 的包设置中将镜像设为 **Public**。下载新构建的 `nas-compose` 后，用其中的 `compose.yaml` 替换 NAS 上的 Compose 文件，再运行 `docker compose pull` 和 `docker compose up -d`。
+这个 GHCR 包已公开，NAS 可匿名拉取。使用默认的 `latest` 标签时，运行 `docker compose pull` 和 `docker compose up -d` 即可更新。如果 Compose 使用镜像摘要，先换成新构建的 `nas-compose` 中的 Compose，再执行这两条命令。
 
 有 Dockerfile 的源码目录也可以在本机测试。完成上面的目录和 `.env` 配置后运行：
 
