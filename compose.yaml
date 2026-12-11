@@ -1,20 +1,20 @@
 services:
   balatro:
-    image: ${BALATRO_IMAGE:-ghcr.io/panda-995/balatro-nas:latest}
+    image: ghcr.io/panda-995/balatro-nas:latest
+    container_name: balatro
     pull_policy: always
     init: true
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
     cap_add: [CHOWN, SETGID, SETUID]
-    security_opt:
-      - no-new-privileges:true
+    security_opt: ["no-new-privileges:true"]
     environment:
-      BALATRO_AUTO_INSTALL: "${BALATRO_AUTO_INSTALL:-1}"
-      BALATRO_UID: "${BALATRO_UID:-1000}"
-      BALATRO_GID: "${BALATRO_GID:-1000}"
+      BALATRO_AUTO_INSTALL: "1"
+      BALATRO_UID: "1000"
+      BALATRO_GID: "1000"
     ports:
-      - "${BALATRO_BIND_IP:-0.0.0.0}:${BALATRO_PORT:-8765}:8080"
+      - "8765:8080"
     volumes:
-      - "${BALATRO_SOURCE:-./upstream}:/upstream"
-      - "${BALATRO_SAVES:-./saves}:/data"
+      - ./upstream:/upstream
+      - ./saves:/data
