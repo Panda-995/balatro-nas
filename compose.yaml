@@ -1,0 +1,30 @@
+services:
+  balatro:
+    image: ${BALATRO_IMAGE:-ghcr.io/panda-995/balatro-nas:latest}
+    init: true
+    restart: unless-stopped
+    user: "${BALATRO_UID:-1000}:${BALATRO_GID:-1000}"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "${BALATRO_BIND_IP:-0.0.0.0}:${BALATRO_PORT:-8765}:8080"
+    volumes:
+      - type: bind
+        source: ${BALATRO_SOURCE:-./upstream}
+        target: /upstream
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${BALATRO_SAVES:-./saves}
+        target: /data
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/api/save', timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
