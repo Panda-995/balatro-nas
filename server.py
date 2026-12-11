@@ -15,6 +15,37 @@ BOOTSTRAP = b'window.__atbBootstrap();'
 STARTUP = b'window.BalatroNasSave.start(window.__atbBootstrap);'
 
 
+def load_game(source):
+    source = source.resolve()
+
+    def has_game(web):
+        return all((web / name).is_file() for name in (
+            'index.html', 'src/host/core.js', 'assets/lua_bundle.js',
+        ))
+
+    if has_game(source / 'web'):
+        web = source / 'web'
+    elif has_game(source):
+        web = source
+    else:
+        matches = [path for path in source.glob('*/web') if has_game(path)]
+        if len(matches) > 1:
+            raise ValueError(f'Multiple game folders under {source}. Point BALATRO_SOURCE to one checkout.')
+        if not matches:
+            raise ValueError(
+                f'Game files missing under {source}. Set BALATRO_SOURCE to the host folder '
+                'containing web/index.html, web/src and web/assets, or mount the web folder itself.'
+            )
+        web = matches[0]
+
+    index = (web / 'index.html').read_bytes()
+    core = (web / 'src' / 'host' / 'core.js').read_bytes()
+    if index.count(BOOTSTRAP) != 1 or b'root.__atbStore' not in core:
+        raise ValueError(f'Unsupported upstream checkout in {web}. See the revision in README.md.')
+    script = b'<script src="/nas-save-sync.js"></script>\n<script>'
+    return web.resolve(), index.replace(b'<script>', script, 1).replace(BOOTSTRAP, STARTUP, 1)
+
+
 def validate_save(payload):
     try:
         files = json.loads(payload.decode('utf-8'))
@@ -72,12 +103,39 @@ class SaveFile:
             return etag(payload)
 
 
-class Handler(SimpleHTTPRequestHandler):
-    def __init__(self, *args):
-        super().__init__(*args, directory=str(args[2].web))
+class BalatroServer(ThreadingHTTPServer):
+    def __init__(self, address, source, data):
+        self.source = source
+        self.data = data
+        self.web = None
+        self.setup_error = None
+        self.setup_lock = threading.Lock()
+        self.script = Path(__file__).with_name('save-sync.js').read_bytes()
+        super().__init__(address, Handler)
 
-    def blob(self, payload, media_type, revision=None):
-        self.send_response(200)
+    def ready(self):
+        with self.setup_lock:
+            if self.web is not None:
+                return True
+            try:
+                web, index = load_game(self.source)
+                saves = SaveFile(self.data)
+            except (ValueError, OSError) as error:
+                message = f'Balatro setup incomplete: {error}'
+                if self.setup_error != message:
+                    print(message)
+                    self.setup_error = message
+                return False
+            self.index = index
+            self.saves = saves
+            self.web = web
+            print(f'Loaded game files from {web}, saves in {saves.path}')
+            return True
+
+
+class Handler(SimpleHTTPRequestHandler):
+    def blob(self, payload, media_type, revision=None, status=200):
+        self.send_response(status)
         self.send_header('Content-Type', media_type)
         self.send_header('Content-Length', str(len(payload)))
         self.send_header('Cache-Control', 'no-store')
@@ -88,6 +146,8 @@ class Handler(SimpleHTTPRequestHandler):
         return io.BytesIO(payload)
 
     def send_head(self):
+        if not self.server.ready():
+            return self.blob(self.server.setup_error.encode('utf-8'), 'text/plain; charset=utf-8', status=503)
         url = urlsplit(self.path)
         if url.path in ('/', '/index.html', '/web/', '/web/index.html'):
             return self.blob(self.server.index, 'text/html; charset=utf-8')
@@ -104,6 +164,7 @@ class Handler(SimpleHTTPRequestHandler):
 
         if url.path.startswith('/web/'):
             self.path = self.path[len('/web'):]
+        self.directory = str(self.server.web)
         file = Path(self.translate_path(self.path)).resolve()
         allowed = any(file.is_relative_to(self.server.web / part) for part in ('assets', 'src'))
         if allowed and file.is_file():
@@ -114,6 +175,9 @@ class Handler(SimpleHTTPRequestHandler):
     def do_PUT(self):
         if self.path != SAVE_API:
             self.send_error(404)
+            return
+        if not self.server.ready():
+            self.send_error(503, 'Balatro setup incomplete')
             return
         if self.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin':
             self.send_error(403)
@@ -165,20 +229,12 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 def main():
-    web = (Path(os.environ.get('BALATRO_SOURCE_DIR', '/upstream')) / 'web').resolve()
-    saves = SaveFile(Path(os.environ.get('BALATRO_DATA_DIR', '/data')))
-    index = (web / 'index.html').read_bytes()
-    core = (web / 'src' / 'host' / 'core.js').read_bytes()
-    if index.count(BOOTSTRAP) != 1 or b'root.__atbStore' not in core:
-        raise ValueError('Unsupported upstream checkout. See the revision in README.md.')
-    script = b'<script src="/nas-save-sync.js"></script>\n<script>'
-    index = index.replace(b'<script>', script, 1).replace(BOOTSTRAP, STARTUP, 1)
-    with ThreadingHTTPServer((os.environ.get('BALATRO_LISTEN', '0.0.0.0'), 8080), Handler) as server:
-        server.web = web
-        server.saves = saves
-        server.index = index
-        server.script = Path(__file__).with_name('save-sync.js').read_bytes()
-        print(f'Listening on {server.server_address[0]}:{server.server_port}, saves in {saves.path}')
+    source = Path(os.environ.get('BALATRO_SOURCE_DIR', '/upstream'))
+    data = Path(os.environ.get('BALATRO_DATA_DIR', '/data'))
+    address = os.environ.get('BALATRO_LISTEN', '0.0.0.0'), 8080
+    with BalatroServer(address, source, data) as server:
+        print(f'Listening on {server.server_address[0]}:{server.server_port}')
+        server.ready()
         server.serve_forever()
 
 

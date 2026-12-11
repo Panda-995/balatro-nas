@@ -28,6 +28,21 @@ docker compose ps
 
 打开 `http://NAS的IP:8765`。端口可在 `.env` 里用 `BALATRO_PORT` 修改。此方案为可信局域网内的个人部署，所有访问者共用一份存档。切换设备前等到 **NAS 已保存**，同一时间只用一个页面玩。
 
+## 容器重启或网页打不开
+
+如果旧版日志报错 `No such file or directory: '/upstream/web/index.html'`，先在 NAS 确认游戏文件已解压，且 `web/index.html`、`web/src/`、`web/assets/` 都在同一份上游项目里。部署包提供存档服务，游戏文件需要放进映射的目录。若 NAS 管理界面解析相对路径有误，可在 `.env` 中用 `BALATRO_SOURCE` 填 NAS 上的绝对路径，例如 `/volume1/docker/balatro/Balatro-main`。
+
+新版镜像也能直接挂载 `web/`，或识别 `upstream/Balatro-main/web/` 这样的 ZIP 解压目录。挂载目录存在但游戏文件未放齐时，容器会保留监听端口，并在网页显示缺少文件的提示。文件补齐后，刷新页面即可。修改 `.env` 中的挂载路径需要重新创建容器。
+
+升级时使用仓库最新版的 `compose.yaml`，尤其是以前下载了锁定旧镜像摘要的 `nas-compose` 时。保留原来的 `.env` 和存档目录，然后执行：
+
+```sh
+docker compose pull
+docker compose up -d --force-recreate
+docker compose ps
+docker compose port balatro 8080
+```
+
 ## 自动构建和镜像发布
 
 默认分支收到部署相关文件的更新后，GitHub Actions 会构建 `linux/amd64` 和 `linux/arm64` 镜像，并用仓库的 `GITHUB_TOKEN` 推送到 `ghcr.io/<账号>/<仓库>`。也可以在默认分支手动运行 **Publish NAS image**。镜像包含静态服务和存档同步代码，游戏网页资源在部署时通过只读目录挂载。
