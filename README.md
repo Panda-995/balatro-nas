@@ -4,52 +4,34 @@
 
 ## 用 Docker Compose 部署
 
-将仓库里的 `compose.yaml` 和 `.env.example` 放到 NAS。Compose 默认拉取 `ghcr.io/panda-995/balatro-nas:latest`。如果要锁定某次构建，可从对应的 GitHub Actions 运行记录下载 `nas-compose`，其中的 Compose 使用镜像摘要。
-
-把自己有权使用的 [上游网页项目](https://github.com/ns2250225/Balatro)放在 `upstream/`。默认从 `upstream/web/index.html` 加载游戏，已核对的上游提交是 `10fbbb4e9f049d09bf0e2338787cb34dbfff516c`。
-
-在 NAS 的 SSH 终端进入 `compose.yaml` 所在目录。可以用下面的命令准备源码，也可以在另一台电脑上准备好 `upstream/` 后传到 NAS。
+将 `compose.yaml` 放到 NAS，在容器管理器中用它创建项目，或在该文件所在目录运行：
 
 ```sh
-git clone https://github.com/ns2250225/Balatro.git upstream
-git -C upstream checkout 10fbbb4e9f049d09bf0e2338787cb34dbfff516c
-mkdir -p saves
-cp .env.example .env
-id
-```
-
-将 `.env` 的 `BALATRO_UID`、`BALATRO_GID` 设成有权写入存档目录的 NAS 用户和组的数字 ID。默认使用同一目录下的 `./saves`。如需指定其他共享文件夹，先创建目录并授予该用户写权限，再设置 `BALATRO_SAVES`，例如 `/volume1/docker/balatro/saves`。源码目录也可用 `BALATRO_SOURCE` 指定。
-
-```sh
-docker compose pull
 docker compose up -d
-docker compose ps
 ```
 
-打开 `http://NAS的IP:8765`。端口可在 `.env` 里用 `BALATRO_PORT` 修改。此方案为可信局域网内的个人部署，所有访问者共用一份存档。切换设备前等到 **NAS 已保存**，同一时间只用一个页面玩。
+默认创建 `./upstream` 和 `./saves`。首次启动时从 [上游网页项目](https://github.com/ns2250225/Balatro)下载固定提交 `10fbbb4e9f049d09bf0e2338787cb34dbfff516c`，只解压所需的 `web/`。随后打开 `http://NAS的IP:8765`。已有可用的网页文件会直接加载。
+
+从旧版升级时，在原项目目录替换 `compose.yaml`，保留 `.env` 和原有目录，再运行同一条命令。自定义 `BALATRO_SAVES`、`BALATRO_SOURCE`、`BALATRO_PORT` 和 `BALATRO_UID`／`BALATRO_GID` 会继续生效。新建的空目录由容器准备权限，已有文件的权限沿用原设置。
+
+此方案为可信局域网内的个人部署，所有访问者共用一份存档。切换设备前等到 **NAS 已保存**，同一时间只用一个页面玩。
 
 ## 容器重启或网页打不开
 
-如果旧版日志报错 `No such file or directory: '/upstream/web/index.html'`，先在 NAS 确认游戏文件已解压，且 `web/index.html`、`web/src/`、`web/assets/` 都在同一份上游项目里。部署包提供存档服务，游戏文件需要放进映射的目录。若 NAS 管理界面解析相对路径有误，可在 `.env` 中用 `BALATRO_SOURCE` 填 NAS 上的绝对路径，例如 `/volume1/docker/balatro/Balatro-main`。
-
-新版镜像也能直接挂载 `web/`，或识别 `upstream/Balatro-main/web/` 这样的 ZIP 解压目录。挂载目录存在但游戏文件未放齐时，容器会保留监听端口，并在网页显示缺少文件的提示。文件补齐后，刷新页面即可。修改 `.env` 中的挂载路径需要重新创建容器。
-
-升级时使用仓库最新版的 `compose.yaml`，尤其是以前下载了锁定旧镜像摘要的 `nas-compose` 时。保留原来的 `.env` 和存档目录，然后执行：
+首次下载时网页会显示准备进度。下载失败可通过 `docker compose logs balatro` 查看原因。若 NAS 无法访问 `codeload.github.com`，也可把上游文件解压到 `upstream/Balatro-main/web/`，或在 `.env` 设置 `BALATRO_SOURCE` 指向 NAS 上已有的项目或 `web/` 目录。完全使用手动提供的文件时，可设置 `BALATRO_AUTO_INSTALL=0`。
 
 ```sh
-docker compose pull
-docker compose up -d --force-recreate
 docker compose ps
 docker compose port balatro 8080
 ```
 
 ## 自动构建和镜像发布
 
-默认分支收到部署相关文件的更新后，GitHub Actions 会构建 `linux/amd64` 和 `linux/arm64` 镜像，并用仓库的 `GITHUB_TOKEN` 推送到 `ghcr.io/<账号>/<仓库>`。也可以在默认分支手动运行 **Publish NAS image**。镜像包含静态服务和存档同步代码，游戏网页资源在部署时通过只读目录挂载。
+默认分支收到部署相关文件的更新后，GitHub Actions 会构建 `linux/amd64` 和 `linux/arm64` 镜像，并用仓库的 `GITHUB_TOKEN` 推送到 `ghcr.io/<账号>/<仓库>`。也可以在默认分支手动运行 **Publish NAS image**。镜像包含静态服务和存档同步代码，游戏网页在 NAS 首次部署时下载到挂载目录。
 
-这个 GHCR 包已公开，NAS 可匿名拉取。使用默认的 `latest` 标签时，运行 `docker compose pull` 和 `docker compose up -d` 即可更新。如果 Compose 使用镜像摘要，先换成新构建的 `nas-compose` 中的 Compose，再执行这两条命令。
+这个 GHCR 包已公开，NAS 可匿名拉取。使用默认的 `latest` 标签时，运行 `docker compose up -d` 即可更新。也可从 Actions 下载 `nas-compose`，使用锁定某次构建的 Compose。
 
-有 Dockerfile 的源码目录也可以在本机测试。完成上面的目录和 `.env` 配置后运行：
+有 Dockerfile 的源码目录也可以在本机测试：
 
 ```sh
 docker build -t balatro-nas:local .

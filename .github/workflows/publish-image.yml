@@ -64,6 +64,30 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
 
+      - name: Verify first deployment and writable saves
+        env:
+          BALATRO_IMAGE: ${{ steps.image.outputs.name }}@${{ steps.build.outputs.digest }}
+          BALATRO_BIND_IP: 127.0.0.1
+          BALATRO_PORT: 18765
+          BALATRO_SOURCE: ${{ runner.temp }}/balatro-upstream
+          BALATRO_SAVES: ${{ runner.temp }}/balatro-saves
+        run: |
+          trap 'docker compose logs --no-color; docker compose down' EXIT
+          docker compose up -d --wait --wait-timeout 180
+          python3 - <<'PY'
+          from urllib.request import Request, urlopen
+
+          url = 'http://127.0.0.1:18765'
+          with urlopen(url) as page:
+              assert b'/nas-save-sync.js' in page.read()
+          with urlopen(url + '/api/save') as save:
+              request = Request(save.url, method='PUT', data=b'{"test":"nas"}', headers={
+                  'Content-Type': 'application/json', 'If-Match': save.headers['ETag'],
+              })
+          with urlopen(request) as result:
+              assert result.status == 204
+          PY
+
       - name: Prepare Compose with the published image digest
         env:
           IMAGE: ${{ steps.image.outputs.name }}

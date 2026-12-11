@@ -2,17 +2,27 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import tempfile
 import threading
+import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
+from urllib.request import urlopen
+from zipfile import BadZipFile, ZipFile
 
 
 MAX_SAVE_BYTES = 8 * 1024 * 1024
 SAVE_API = '/api/save'
 BOOTSTRAP = b'window.__atbBootstrap();'
 STARTUP = b'window.BalatroNasSave.start(window.__atbBootstrap);'
+UPSTREAM_COMMIT = '10fbbb4e9f049d09bf0e2338787cb34dbfff516c'
+UPSTREAM_ARCHIVE = f'https://codeload.github.com/ns2250225/Balatro/zip/{UPSTREAM_COMMIT}'
+
+
+class MissingGameFiles(ValueError):
+    pass
 
 
 def load_game(source):
@@ -32,7 +42,7 @@ def load_game(source):
         if len(matches) > 1:
             raise ValueError(f'Multiple game folders under {source}. Point BALATRO_SOURCE to one checkout.')
         if not matches:
-            raise ValueError(
+            raise MissingGameFiles(
                 f'Game files missing under {source}. Set BALATRO_SOURCE to the host folder '
                 'containing web/index.html, web/src and web/assets, or mount the web folder itself.'
             )
@@ -44,6 +54,55 @@ def load_game(source):
         raise ValueError(f'Unsupported upstream checkout in {web}. See the revision in README.md.')
     script = b'<script src="/nas-save-sync.js"></script>\n<script>'
     return web.resolve(), index.replace(b'<script>', script, 1).replace(BOOTSTRAP, STARTUP, 1)
+
+
+def install_game(source):
+    name = f'Balatro-{UPSTREAM_COMMIT}'
+    destination = source / name
+    if destination.exists():
+        load_game(destination)
+        return
+
+    with tempfile.TemporaryDirectory(prefix='.balatro-install-', dir=source) as directory:
+        staging = Path(directory)
+        archive_path = staging / 'upstream.zip'
+        project = staging / name
+        with urlopen(UPSTREAM_ARCHIVE, timeout=30) as response, archive_path.open('wb') as archive:
+            shutil.copyfileobj(response, archive)
+        with ZipFile(archive_path) as archive:
+            for member in archive.infolist():
+                path = PurePosixPath(member.filename)
+                if path.parts[:2] != (name, 'web') or member.is_dir():
+                    continue
+                if '..' in path.parts or '\\' in member.filename:
+                    raise ValueError(f'Invalid path in upstream archive: {member.filename}')
+                target = staging.joinpath(*path.parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with archive.open(member) as data, target.open('xb') as output:
+                    shutil.copyfileobj(data, output)
+        load_game(project)
+        try:
+            project.rename(destination)
+        except OSError:
+            if not destination.is_dir():
+                raise
+            load_game(destination)
+
+
+def use_runtime_user(source, data):
+    if os.name != 'posix' or os.geteuid() != 0:
+        return
+    uid = int(os.environ.get('BALATRO_UID', '1000'))
+    gid = int(os.environ.get('BALATRO_GID', '1000'))
+    for directory in (source, data):
+        try:
+            if directory.stat().st_uid == 0 and not any(directory.iterdir()):
+                os.chown(directory, uid, gid)
+        except OSError as error:
+            print(f'Cannot prepare {directory}: {error}')
+    os.setgroups([])
+    os.setgid(gid)
+    os.setuid(uid)
 
 
 def validate_save(payload):
@@ -109,6 +168,7 @@ class BalatroServer(ThreadingHTTPServer):
         self.data = data
         self.web = None
         self.setup_error = None
+        self.install_status = None
         self.setup_lock = threading.Lock()
         self.script = Path(__file__).with_name('save-sync.js').read_bytes()
         super().__init__(address, Handler)
@@ -132,6 +192,31 @@ class BalatroServer(ThreadingHTTPServer):
             print(f'Loaded game files from {web}, saves in {saves.path}')
             return True
 
+    def install_missing_game(self):
+        try:
+            load_game(self.source)
+        except MissingGameFiles:
+            pass
+        except (OSError, ValueError):
+            return  # The existing checkout needs attention. Leave its files in place.
+        else:
+            return
+
+        for attempt in range(1, 4):
+            self.install_status = f'Downloading the pinned upstream web files from GitHub ({attempt}/3).'
+            print(self.install_status)
+            try:
+                install_game(self.source)
+            except (OSError, ValueError, BadZipFile) as error:
+                self.install_status = f'Upstream download or installation failed: {error}'
+                print(self.install_status)
+                if attempt < 3:
+                    time.sleep(5 * attempt)
+                continue
+            self.install_status = None
+            self.ready()
+            return
+
 
 class Handler(SimpleHTTPRequestHandler):
     def blob(self, payload, media_type, revision=None, status=200):
@@ -147,7 +232,10 @@ class Handler(SimpleHTTPRequestHandler):
 
     def send_head(self):
         if not self.server.ready():
-            return self.blob(self.server.setup_error.encode('utf-8'), 'text/plain; charset=utf-8', status=503)
+            message = self.server.setup_error
+            if self.server.install_status:
+                message = f'{message}\n\n{self.server.install_status}'
+            return self.blob(message.encode('utf-8'), 'text/plain; charset=utf-8', status=503)
         url = urlsplit(self.path)
         if url.path in ('/', '/index.html', '/web/', '/web/index.html'):
             return self.blob(self.server.index, 'text/html; charset=utf-8')
@@ -231,9 +319,12 @@ class Handler(SimpleHTTPRequestHandler):
 def main():
     source = Path(os.environ.get('BALATRO_SOURCE_DIR', '/upstream'))
     data = Path(os.environ.get('BALATRO_DATA_DIR', '/data'))
+    use_runtime_user(source, data)
     address = os.environ.get('BALATRO_LISTEN', '0.0.0.0'), 8080
     with BalatroServer(address, source, data) as server:
         print(f'Listening on {server.server_address[0]}:{server.server_port}')
+        if os.environ.get('BALATRO_AUTO_INSTALL') == '1':
+            threading.Thread(target=server.install_missing_game, daemon=True).start()
         server.ready()
         server.serve_forever()
 
